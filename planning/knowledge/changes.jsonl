@@ -1,1 +1,0 @@
-{"ticket":"ONO-0528","summary":"Validate canonical Base64 tail bits, fill out both padded/raw alphabets, preserve permissive decoding, and verify all four profiles against Go and RFC fixtures."}
