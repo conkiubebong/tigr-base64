@@ -1,0 +1,70 @@
+"""Canonical Base64 and Base64url tests with an independent Go corpus."""
+
+import fs
+import sys
+from base64 import Base64DecodeResult, b64_decode, b64_decode_checked, b64_decode_raw_checked, b64_encode, b64_encode_raw
+from base64 import b64url_decode, b64url_decode_checked, b64url_encode, b64url_encode_padded
+
+
+def _valid(result: Base64DecodeResult, expected: list[int]) -> None:
+    assert result.error == 0 and result.data == expected
+
+
+def _invalid(result: Base64DecodeResult) -> None:
+    assert result.error == 1 and len(result.data) == 0
+
+
+def test_rejections() -> None:
+    standard: list[str] = ["Z", "Zg", "=AAA", "Zg=", "Zg===", "====", "Zm9vZg===", "Zm8==", "Zh==",
+                           "Zm9=", "Zm9vZh==", "Zm9vZm9=", "Zm9vA===", "Zm9v!!!!", "Zm9v Zm8=", "Zg==\n", "_w=="]
+    for token in standard:
+        _invalid(b64_decode_checked(token))
+    raw: list[str] = ["Z", "Zg=", "Zg==", "Zg\n", "Zh", "Zm9", "Zm9vZh", "Zm9vZm9", "/w", "+w", "Zm9v!A"]
+    for token in raw:
+        _invalid(b64url_decode_checked(token))
+    padded: list[str] = ["Z", "Zg", "Zg=", "Zh==", "Zm9=", "/w==", "Zm9v!!!="]
+    for token in padded:
+        _invalid(b64url_decode_checked(token, True))
+
+    _invalid(b64_decode_raw_checked("Zh"))
+    _invalid(b64_decode_raw_checked("Zg=="))
+    _invalid(b64_decode_raw_checked("-_8"))
+    _valid(b64_decode_raw_checked("+/8"), [251, 255])
+    _valid(b64_decode_checked(""), [])
+    _valid(b64url_decode_checked(""), [])
+    _valid(b64url_decode_checked("", True), [])
+    _valid(b64url_decode_checked("-_8"), [251, 255])
+    _valid(b64url_decode_checked("-_8=", True), [251, 255])
+    assert b64_decode("!g==") == [2]
+    assert b64_decode("Zh==") == [102]
+    assert b64url_decode("Zh==") == [102]
+    assert b64url_decode("-_8=") == [251, 255]
+    print("PASS 38 strict rejections and legacy permissive behavior")
+
+
+def test_reference(path: str) -> None:
+    rows: list[str] = fs.read_text(path).replace("\r\n", "\n").split("\n")
+    length: int = 0
+    for row in rows:
+        if row == "":
+            continue
+        fields: list[str] = row.split("|")
+        assert len(fields) == 4
+        source: list[int] = []
+        for index in range(length):
+            source.append((31 * index + 17 * length) % 256)
+        assert b64_encode(source) == fields[0]
+        assert b64_encode_raw(source) == fields[1]
+        assert b64url_encode(source) == fields[2]
+        assert b64url_encode_padded(source) == fields[3]
+        _valid(b64_decode_checked(fields[0]), source)
+        _valid(b64_decode_raw_checked(fields[1]), source)
+        _valid(b64url_decode_checked(fields[2]), source)
+        _valid(b64url_decode_checked(fields[3], True), source)
+        length += 1
+    assert length == 258
+    print("PASS 258 byte vectors match all four Go standard/URL padded/raw profiles")
+
+
+test_rejections()
+test_reference(sys.argv[len(sys.argv) - 1])

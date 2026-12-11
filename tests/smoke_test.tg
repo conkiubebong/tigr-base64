@@ -159,4 +159,5 @@ if bad_len.error != 1:
     print("FAIL b64_decode_checked should reject bad length")
     ok = False
 
-print("ALL OK: " + str(ok))
+assert ok
+print("ALL OK: True")
