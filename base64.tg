@@ -1,0 +1,230 @@
+# tigr-base64 / base64.tg
+#
+# RFC 4648 Base64 codec: standard alphabet (A-Za-z0-9+/, '=' padding) and
+# URL-safe alphabet (A-Za-z0-9-_, no padding). Same category of problem as
+# tigr-bytesutil/hexcodec.tg (N-bit group <-> ASCII table), just a 6-bit
+# group instead of hex's 4-bit nibble, and a group size of 4 output chars
+# per 3 input bytes instead of 1-to-1.
+#
+# Conventions followed (see KNOWN_COMPILER_GAPS.md intro + tigr-bytesutil/
+# README.md):
+#   - binary data is `list[int]` (byte values 0..255), never the lossy
+#     `bytes` type (gap #9) - hex-`str` is used only at narrow test/fixture
+#     boundaries in smoke_test.tg, not in this file's real API.
+#   - no `raise`/`try` anywhere. The simple `b64_decode`/`b64url_decode`
+#     API is LENIENT: an unrecognized character (including malformed
+#     padding) is treated as index 0, exactly like hexcodec.tg's
+#     `hex_char_to_nibble` defaults to 0 on a bad hex digit - preserved
+#     behavior-compatible with that sibling module rather than "fixed".
+#     For callers that need to detect invalid input, `b64_decode_checked`
+#     returns a result object with an `error` field (0 = ok, 1 = invalid),
+#     the same pattern tigr-deflate's `InflateState.error` and
+#     tigr-image's PNG decoder use instead of exceptions.
+#   - alphabet strings are passed as plain `str` arguments / local literals
+#     rather than module-level `str` constants, matching hexcodec.tg's
+#     style of a locally-scoped `digits = "0123456789abcdef"` per function
+#     (avoids relying on module-level non-function state, which no sibling
+#     port in this batch has exercised).
+#
+# Bit-packing note: all 6-bit-group <-> byte conversions below are done
+# with plain `//` and `%` arithmetic (no bitwise operators on plain
+# `int`), the same style hexcodec.tg and byteints.tg's `append_u32le` use
+# for the same reason - this avoids depending on `int.wrapping_shl`-style
+# APIs that, per byteints.tg's header comment, are only established for
+# the typed `u32`/`u64` types, not plain `int`.
+#
+# 3 input bytes (b0, b1, b2) -> 4 six-bit values (v0, v1, v2, v3):
+#   v0 = b0 >> 2                  = b0 // 4
+#   v1 = (b0 & 3) << 4 | b1 >> 4  = (b0 % 4) * 16 + b1 // 16
+#   v2 = (b1 & 15) << 2 | b2 >> 6 = (b1 % 16) * 4 + b2 // 64
+#   v3 = b2 & 63                  = b2 % 64
+# and the reverse:
+#   b0 = v0 << 2 | v1 >> 4        = v0 * 4 + v1 // 16
+#   b1 = (v1 & 15) << 4 | v2 >> 2 = (v1 % 16) * 16 + v2 // 4
+#   b2 = (v2 & 3) << 6 | v3       = (v2 % 4) * 64 + v3
+
+def _b64_index_of(alphabet: str, c: str) -> int:
+    """Index of `c` in `alphabet`, or -1 if not present."""
+    i = 0
+    n = len(alphabet)
+    while i < n:
+        if alphabet[i] == c:
+            return i
+        i = i + 1
+    return -1
+
+def _b64_val(alphabet: str, c: str) -> int:
+    """Lenient decode of one alphabet character to its 0..63 value; any
+    character not in `alphabet` (including '=' padding, whitespace, or a
+    genuinely invalid character) decodes as 0 - matches hexcodec.tg's
+    `hex_char_to_nibble` default-to-0 convention for the lenient API."""
+    v = _b64_index_of(alphabet, c)
+    if v < 0:
+        return 0
+    return v
+
+def _b64_encode_core(data: list[int], alphabet: str, pad: str) -> str:
+    """Encode `data` using `alphabet` (64 chars); `pad` is '=' for the
+    standard alphabet's padding or '' for URL-safe's no-padding rule."""
+    out = ""
+    n = len(data)
+    i = 0
+    while i + 3 <= n:
+        b0 = data[i]
+        b1 = data[i + 1]
+        b2 = data[i + 2]
+        v0 = b0 // 4
+        v1 = (b0 % 4) * 16 + b1 // 16
+        v2 = (b1 % 16) * 4 + b2 // 64
+        v3 = b2 % 64
+        out = out + alphabet[v0] + alphabet[v1] + alphabet[v2] + alphabet[v3]
+        i = i + 3
+    remaining = n - i
+    if remaining == 1:
+        b0 = data[i]
+        v0 = b0 // 4
+        v1 = (b0 % 4) * 16
+        out = out + alphabet[v0] + alphabet[v1]
+        if pad != "":
+            out = out + pad + pad
+    elif remaining == 2:
+        b0 = data[i]
+        b1 = data[i + 1]
+        v0 = b0 // 4
+        v1 = (b0 % 4) * 16 + b1 // 16
+        v2 = (b1 % 16) * 4
+        out = out + alphabet[v0] + alphabet[v1] + alphabet[v2]
+        if pad != "":
+            out = out + pad
+    return out
+
+def _b64_decode_core(s: str, alphabet: str) -> list[int]:
+    """Lenient decode (see `_b64_val`). Trailing '=' characters (standard
+    alphabet) are trimmed first; URL-safe input simply has none to trim.
+    A trailing single leftover character (not a valid base64 length - 4n,
+    4n+2 or 4n+3 characters before padding) is silently dropped rather
+    than raising, since this is the lenient API; `b64_decode_checked`
+    below is the strict one that reports that as an error."""
+    n = len(s)
+    end = n
+    while end > 0 and s[end - 1] == "=":
+        end = end - 1
+    out: list[int] = []
+    i = 0
+    while i + 4 <= end:
+        v0 = _b64_val(alphabet, s[i])
+        v1 = _b64_val(alphabet, s[i + 1])
+        v2 = _b64_val(alphabet, s[i + 2])
+        v3 = _b64_val(alphabet, s[i + 3])
+        out.append(v0 * 4 + v1 // 16)
+        out.append((v1 % 16) * 16 + v2 // 4)
+        out.append((v2 % 4) * 64 + v3)
+        i = i + 4
+    remaining = end - i
+    if remaining == 2:
+        v0 = _b64_val(alphabet, s[i])
+        v1 = _b64_val(alphabet, s[i + 1])
+        out.append(v0 * 4 + v1 // 16)
+    elif remaining == 3:
+        v0 = _b64_val(alphabet, s[i])
+        v1 = _b64_val(alphabet, s[i + 1])
+        v2 = _b64_val(alphabet, s[i + 2])
+        out.append(v0 * 4 + v1 // 16)
+        out.append((v1 % 16) * 16 + v2 // 4)
+    return out
+
+def b64_encode(data: list[int]) -> str:
+    """Standard-alphabet Base64 encode, with '=' padding (RFC 4648 §4)."""
+    return _b64_encode_core(data, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", "=")
+
+def b64_decode(s: str) -> list[int]:
+    """Standard-alphabet Base64 decode. Lenient: see `_b64_decode_core`."""
+    return _b64_decode_core(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+
+def b64url_encode(data: list[int]) -> str:
+    """URL-safe-alphabet Base64 encode, no padding (RFC 4648 §5)."""
+    return _b64_encode_core(data, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", "")
+
+def b64url_decode(s: str) -> list[int]:
+    """URL-safe-alphabet Base64 decode. Lenient: see `_b64_decode_core`."""
+    return _b64_decode_core(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+
+class Base64DecodeResult:
+    """Strict decode result: `error` is 0 on success, 1 if `s` contained a
+    character outside the alphabet (and not valid padding), bad padding
+    (more than two '=' trailing, or '=' in the middle), or a length that
+    is not a valid base64 length. Same shape as tigr-deflate's
+    `InflateState.error` / tigr-image's PNG decoder result pattern -
+    `__init__` is trivial-form-only (plain field assignment), per that
+    established convention."""
+    error: int
+    data: list[int]
+
+    def __init__(self):
+        self.error = 0
+        self.data = []
+
+def b64_decode_checked(s: str) -> Base64DecodeResult:
+    """Strict standard-alphabet decode. See `Base64DecodeResult`.
+
+    NOTE: this accumulates into a plain int `error_flag` and constructs
+    exactly ONE `Base64DecodeResult()` at the very end, rather than
+    constructing/returning a result object from inside the loop or from
+    several early-return branches - both of those shapes tripped the
+    ownership checker here (E0405/E0400, "owned on some execution paths
+    but not others" / "use of ... after it was moved", even though the
+    branches are mutually exclusive - looks like a loop- and/or
+    early-return-interaction limitation, not anything specific to this
+    class). Logged as a new gap in KNOWN_COMPILER_GAPS.md rather than
+    spending this fast pass debugging the checker itself; this
+    single-construction-point shape sidesteps it and is arguably cleaner
+    anyway."""
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    n = len(s)
+    error_flag = 0
+    if n % 4 != 0:
+        error_flag = 1
+    end = n
+    pad_count = 0
+    while end > 0 and s[end - 1] == "=":
+        end = end - 1
+        pad_count = pad_count + 1
+    if pad_count > 2:
+        error_flag = 1
+    out: list[int] = []
+    i = 0
+    while i + 4 <= end:
+        v0 = _b64_index_of(alphabet, s[i])
+        v1 = _b64_index_of(alphabet, s[i + 1])
+        v2 = _b64_index_of(alphabet, s[i + 2])
+        v3 = _b64_index_of(alphabet, s[i + 3])
+        if v0 < 0 or v1 < 0 or v2 < 0 or v3 < 0:
+            error_flag = 1
+        else:
+            out.append(v0 * 4 + v1 // 16)
+            out.append((v1 % 16) * 16 + v2 // 4)
+            out.append((v2 % 4) * 64 + v3)
+        i = i + 4
+    remaining = end - i
+    if remaining == 1:
+        error_flag = 1
+    elif remaining == 2:
+        v0 = _b64_index_of(alphabet, s[i])
+        v1 = _b64_index_of(alphabet, s[i + 1])
+        if v0 < 0 or v1 < 0:
+            error_flag = 1
+        else:
+            out.append(v0 * 4 + v1 // 16)
+    elif remaining == 3:
+        v0 = _b64_index_of(alphabet, s[i])
+        v1 = _b64_index_of(alphabet, s[i + 1])
+        v2 = _b64_index_of(alphabet, s[i + 2])
+        if v0 < 0 or v1 < 0 or v2 < 0:
+            error_flag = 1
+        else:
+            out.append(v0 * 4 + v1 // 16)
+            out.append((v1 % 16) * 16 + v2 // 4)
+    result = Base64DecodeResult()
+    result.error = error_flag
+    result.data = out
+    return result

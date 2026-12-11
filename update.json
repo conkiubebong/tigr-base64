@@ -1,0 +1,20 @@
+{
+  "name": "tigr-base64",
+  "description": "Encode and decode Base64 and URL-safe Base64.",
+  "latest": "v0.1.5",
+  "versions": {
+    "v0.1.5": {
+      "url": "https://github.com/conkiubebong/tigr-base64/releases/download/v0.1.5/tigr-base64-v0.1.5.zip",
+      "sha256": "6b7d6b353ac03c26c1302c5b30c57c2d76e2d30aebb033d45051622ff8972044",
+      "date": "2026-12-11",
+      "dependencies": {}
+    }
+  },
+  "imports": [
+    "base64"
+  ],
+  "verified_targets": [
+    "windows-x64",
+    "linux-x64"
+  ]
+}

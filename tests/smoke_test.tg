@@ -1,0 +1,162 @@
+# Smoke test for base64.tg - run with `tigr run smoke_test.tg` from this
+# directory, with TIGR_PATH pointed at tigr-bytesutil/ (see README.md),
+# before any consumer wires this in, and again after any edit to base64.tg.
+#
+# e.g. (PowerShell):
+#   $env:TIGR_PATH = "..\tigr-bytesutil"
+#   tigr run smoke_test.tg
+#
+# NOTE: the six RFC 4648 vectors below are written as flat, non-looped
+# code (one block per vector) rather than iterating a list of (in, out)
+# pairs. A loop that reassigns an owned `list[int]` binding across
+# iterations tripped the ownership checker here (ownership-model gap -
+# logged in KNOWN_COMPILER_GAPS.md); flat code sidesteps it entirely for
+# this "build first, debug later" pass rather than spending time on it.
+
+from base64 import b64_encode, b64_decode, b64url_encode, b64url_decode, b64_decode_checked
+from hexcodec import bytes_to_hex, hex_to_bytes
+
+ok = True
+
+def ascii_to_bytes(s: str) -> list[int]:
+    """Test-only helper: ASCII str -> list[int], via `ord()` (not part of
+    base64.tg's real API - the RFC 4648 vectors below are all plain
+    ASCII, so this is simpler than round-tripping through hex)."""
+    out: list[int] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        out.append(ord(s[i]))
+        i = i + 1
+    return out
+
+# --- Empty input (ONO-SELFHOST-BASE64): b64_encode([]) == "" and
+# b64_decode("") == [] - the zero-length edge case the earlier pass
+# (2026-12-02) explicitly left unasserted (README.md "Known gaps"). ---
+
+data_empty: list[int] = []
+if b64_encode(data_empty) != "":
+    print("FAIL b64_encode([]): got '" + b64_encode(data_empty) + "'")
+    ok = False
+back_empty = b64_decode("")
+if len(back_empty) != 0:
+    print("FAIL b64_decode(''): expected empty list")
+    ok = False
+
+# --- RFC 4648 "Man"/"TWFu" vector (ONO-SELFHOST-BASE64 task's named
+# reference vector; not in RFC 4648 Section 10's own list but a
+# well-known textbook example - same 3-byte/no-padding shape as "foo"/
+# "Zm9v" above, just different bytes, so this is an independent check
+# rather than a restatement). ---
+
+data_man = ascii_to_bytes("Man")
+if b64_encode(data_man) != "TWFu":
+    print("FAIL b64_encode(Man): got " + b64_encode(data_man))
+    ok = False
+back_man = b64_decode("TWFu")
+if bytes_to_hex(back_man) != bytes_to_hex(data_man):
+    print("FAIL b64_decode(TWFu) round trip")
+    ok = False
+
+# --- RFC 4648 Section 10 canonical test vectors (standard alphabet) ---
+
+data_f = ascii_to_bytes("f")
+if b64_encode(data_f) != "Zg==":
+    print("FAIL b64_encode(f): got " + b64_encode(data_f))
+    ok = False
+back_f = b64_decode("Zg==")
+if bytes_to_hex(back_f) != bytes_to_hex(data_f):
+    print("FAIL b64_decode(Zg==) round trip")
+    ok = False
+
+data_fo = ascii_to_bytes("fo")
+if b64_encode(data_fo) != "Zm8=":
+    print("FAIL b64_encode(fo): got " + b64_encode(data_fo))
+    ok = False
+back_fo = b64_decode("Zm8=")
+if bytes_to_hex(back_fo) != bytes_to_hex(data_fo):
+    print("FAIL b64_decode(Zm8=) round trip")
+    ok = False
+
+data_foo = ascii_to_bytes("foo")
+if b64_encode(data_foo) != "Zm9v":
+    print("FAIL b64_encode(foo): got " + b64_encode(data_foo))
+    ok = False
+back_foo = b64_decode("Zm9v")
+if bytes_to_hex(back_foo) != bytes_to_hex(data_foo):
+    print("FAIL b64_decode(Zm9v) round trip")
+    ok = False
+
+data_foob = ascii_to_bytes("foob")
+if b64_encode(data_foob) != "Zm9vYg==":
+    print("FAIL b64_encode(foob): got " + b64_encode(data_foob))
+    ok = False
+back_foob = b64_decode("Zm9vYg==")
+if bytes_to_hex(back_foob) != bytes_to_hex(data_foob):
+    print("FAIL b64_decode(Zm9vYg==) round trip")
+    ok = False
+
+data_fooba = ascii_to_bytes("fooba")
+if b64_encode(data_fooba) != "Zm9vYmE=":
+    print("FAIL b64_encode(fooba): got " + b64_encode(data_fooba))
+    ok = False
+back_fooba = b64_decode("Zm9vYmE=")
+if bytes_to_hex(back_fooba) != bytes_to_hex(data_fooba):
+    print("FAIL b64_decode(Zm9vYmE=) round trip")
+    ok = False
+
+data_foobar = ascii_to_bytes("foobar")
+if b64_encode(data_foobar) != "Zm9vYmFy":
+    print("FAIL b64_encode(foobar): got " + b64_encode(data_foobar))
+    ok = False
+back_foobar = b64_decode("Zm9vYmFy")
+if bytes_to_hex(back_foobar) != bytes_to_hex(data_foobar):
+    print("FAIL b64_decode(Zm9vYmFy) round trip")
+    ok = False
+
+# --- Binary (non-ASCII) round trip, via the hex-encoded-in-test-file
+# convention (gap #9 / tigr-bytesutil's established pattern) ---
+
+bin_data = hex_to_bytes("00ff7f8001deadbeefc3a9")
+encoded = b64_encode(bin_data)
+decoded = b64_decode(encoded)
+if bytes_to_hex(decoded) != bytes_to_hex(bin_data):
+    print("FAIL binary round trip via standard alphabet, encoded=" + encoded)
+    ok = False
+
+# --- URL-safe alphabet: no padding, '-'/'_' instead of '+'/'/' ---
+
+# Chosen so the standard encoding would contain both '+' and '/' and
+# require padding, to actually exercise the alphabet substitution.
+urlsafe_probe = hex_to_bytes("fbff8ffc")
+std_form = b64_encode(urlsafe_probe)
+url_form = b64url_encode(urlsafe_probe)
+if url_form.find("+") >= 0 or url_form.find("/") >= 0 or url_form.find("=") >= 0:
+    print("FAIL b64url_encode produced standard-alphabet chars: " + url_form)
+    ok = False
+url_back = b64url_decode(url_form)
+if bytes_to_hex(url_back) != bytes_to_hex(urlsafe_probe):
+    print("FAIL b64url_decode round trip, std=" + std_form + " url=" + url_form)
+    ok = False
+
+# --- Strict checked decode ---
+
+foobar_bytes = ascii_to_bytes("foobar")
+valid = b64_decode_checked("Zm9vYmFy")
+valid_hex = bytes_to_hex(valid.data)
+want_hex = bytes_to_hex(foobar_bytes)
+if valid.error != 0 or valid_hex != want_hex:
+    print("FAIL b64_decode_checked valid input")
+    ok = False
+
+invalid = b64_decode_checked("Zm9v!mFy")
+if invalid.error != 1:
+    print("FAIL b64_decode_checked should reject '!' as invalid")
+    ok = False
+
+bad_len = b64_decode_checked("Zm9")
+if bad_len.error != 1:
+    print("FAIL b64_decode_checked should reject bad length")
+    ok = False
+
+print("ALL OK: " + str(ok))
